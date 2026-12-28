@@ -5,6 +5,7 @@
 | 路径 | 职责 |
 | --- | --- |
 | `CarrierSwitch/App/ContentView.swift` | 主界面：总开关、卡槽、目标、确认步骤、备份入口 |
+| `CarrierSwitch/App/InstalledBundlesView.swift` | 只读列表：手机里已有的运营商配置和版本号 |
 | `CarrierSwitch/App/CarrierSwitchModel.swift` | 状态、自动识别、权限状态、操作编排 |
 | `CarrierSwitch/Engine/CarrierEngine.m` | 文件引擎：检查链接、候选路径、切换、回滚、恢复、目录权限 |
 | `CarrierSwitch/Engine/CarrierTelephony.m` | CoreTelephony 订阅/描述符探测，查当前蜂窝数据槽位 |
@@ -56,6 +57,15 @@
 - NonPublic：`NonPublicNetwork.bundle`
 
 如果 `/System/Library/Carrier Bundles/iPhone` 在 hotd0g 下不可读，不能把“无法 stat”当成“文件不存在”；仍按候选顺序写入并在警告中标注无法预先确认。
+
+## 已有配置列表（只读）
+
+诊断页的「手机里的运营商配置」打开时才调用 `CSReadInstalledBundles`，不参与 `refresh()`。它读两个位置，不写任何东西：
+
+- `/private/var/mobile/Library/Carrier Bundles`：最多往下找两层，跳过 `BundleLinks`。
+- `/System/Library/Carrier Bundles/iPhone`
+
+文件夹名以 `.bundle` 结尾，或里面有 `Info.plist` 的，算一份配置；指向它的链接（如 `46000`）列为代码。版本号取 `Info.plist`，没有再取 `version.plist`。读不到时写明原因；连续三份被拒绝后，不再尝试该位置其余配置的版本号。
 
 ## 访问层
 

@@ -3,6 +3,8 @@
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString * const CSCarrierBundleLinksPath;
+FOUNDATION_EXPORT NSString * const CSUserCarrierBundlesPath;
+FOUNDATION_EXPORT NSString * const CSSystemCarrierBundlesPath;
 FOUNDATION_EXPORT NSString * const CSCarrier1LinkName;
 FOUNDATION_EXPORT NSString * const CSCarrier2LinkName;
 FOUNDATION_EXPORT NSString * const CSCMCCBundlePath;
@@ -67,6 +69,36 @@ typedef NS_ENUM(NSInteger, CSLinkKind) {
 @property (nonatomic, copy) NSArray<NSString *> *warnings;
 @end
 
+/// One carrier bundle found on the phone, or a link that leads to one.
+@interface CSInstalledBundle : NSObject
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, copy) NSString *path;
+/// As written in the bundle's own property list, or nil with a problem.
+@property (nonatomic, copy, nullable) NSString *version;
+@property (nonatomic, copy, nullable) NSString *problem;
+/// Names of links in the same location that lead here, such as 46000.
+@property (nonatomic, copy) NSArray<NSString *> *aliases;
+/// Set only for a link that leads out of its location, or nowhere.
+@property (nonatomic, copy, nullable) NSString *linkTarget;
+/// SIM slots (1, 2) whose live link leads here.
+@property (nonatomic, copy) NSArray<NSNumber *> *usedBySlots;
+@end
+
+@interface CSBundleLocation : NSObject
+@property (nonatomic, copy) NSString *path;
+@property (nonatomic, assign) BOOL exists;
+/// Why the location, or a part of it, could not be listed.
+@property (nonatomic, copy, nullable) NSString *problem;
+@property (nonatomic, copy) NSArray<CSInstalledBundle *> *bundles;
+@end
+
+@interface CSInstalledBundleReport : NSObject
+/// What each slot's live link leads to. A slot without a link is left out.
+@property (nonatomic, copy) NSArray<CSInstalledBundle *> *slotBundles;
+@property (nonatomic, strong) CSBundleLocation *userLocation;
+@property (nonatomic, strong) CSBundleLocation *systemLocation;
+@end
+
 /// Reads one slot's live state (Carrier1Bundle.bundle or Carrier2Bundle.bundle)
 /// without changing anything.
 FOUNDATION_EXPORT CSWorkspaceStatus *CSInspectWorkspace(NSString *directoryPath,
@@ -112,6 +144,13 @@ FOUNDATION_EXPORT CSOperationResult *CSRestoreBackup(NSString *directoryPath,
 FOUNDATION_EXPORT CSOperationResult *CSDeleteBackups(NSString *directoryPath,
                                                      NSString *linkName,
                                                      NSArray<NSString *> *backupNames);
+
+/// Lists the carrier bundles in the two locations with their versions. It only
+/// reads: no file, link or permission is changed. Can take a while, so call it
+/// off the main thread.
+FOUNDATION_EXPORT CSInstalledBundleReport *CSReadInstalledBundles(NSString *linksDirectory,
+                                                                 NSString *userPath,
+                                                                 NSString *systemPath);
 
 /// Human-readable description of a carrier path, used by the UI.
 FOUNDATION_EXPORT NSString *CSDisplayNameForTarget(NSString *_Nullable target);

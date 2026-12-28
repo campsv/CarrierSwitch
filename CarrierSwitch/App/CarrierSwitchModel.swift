@@ -239,6 +239,8 @@ final class CarrierSwitchModel: ObservableObject {
     @Published var lockAfterSwitch = true
     @Published var alert: ModelAlert?
     @Published var operationSummary: OperationSummary?
+    @Published private(set) var installedBundles: CSInstalledBundleReport?
+    @Published private(set) var isReadingInstalledBundles = false
     @Published var showDiagnostics = false
     @Published var showAllBackups = false
     @Published var showFolderPicker = false
@@ -787,6 +789,52 @@ final class CarrierSwitchModel: ObservableObject {
         }
     }
 
+    // MARK: - Installed bundles
+
+    /// Lists the carrier bundles on the phone. Only reads, and only when the
+    /// page asks for it: the system folder can hold hundreds of bundles.
+    func readInstalledBundles() {
+        guard !isReadingInstalledBundles else { return }
+        #if DEBUG
+        if isDemoMode {
+            installedBundles = makeDemoInstalledBundles()
+            return
+        }
+        #endif
+        isReadingInstalledBundles = true
+        let links = directory
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let report = CSReadInstalledBundles(links, CSUserCarrierBundlesPath, CSSystemCarrierBundlesPath)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.installedBundles = report
+                self.isReadingInstalledBundles = false
+                self.persistDiagnostics()
+            }
+        }
+    }
+
+    static func installedBundlesText(_ report: CSInstalledBundleReport, includeSystemList: Bool) -> String {
+        func line(_ bundle: CSInstalledBundle) -> String {
+            var text = "\(bundle.name) · \(bundle.version ?? bundle.problem ?? "—")"
+            if !bundle.aliases.isEmpty { text += " · \(bundle.aliases.joined(separator: ", "))" }
+            if let target = bundle.linkTarget { text += " → \(target.isEmpty ? "—" : target)" }
+            return text
+        }
+        var lines = ["— Carrier bundles —"]
+        for bundle in report.slotBundles {
+            let slot = bundle.usedBySlots.first?.intValue ?? 0
+            lines.append("卡\(slot): \(bundle.path) · \(bundle.version ?? bundle.problem ?? "—")")
+        }
+        for (location, listed) in [(report.userLocation, true), (report.systemLocation, includeSystemList)] {
+            lines.append("")
+            lines.append("\(location.path): \(location.exists ? "\(location.bundles.count)" : "不存在")")
+            if let problem = location.problem { lines.append(problem) }
+            if listed { lines += location.bundles.map(line) }
+        }
+        return lines.joined(separator: "\n")
+    }
+
     // MARK: - Access setup
 
     func setCarrierFolder(_ url: URL) {
@@ -849,6 +897,10 @@ final class CarrierSwitchModel: ObservableObject {
             if let error = status.accessError { lines.append("accessError: \(error)") }
         } else {
             lines.append("status: 正在读取")
+        }
+        if let installedBundles {
+            lines.append("")
+            lines.append(Self.installedBundlesText(installedBundles, includeSystemList: false))
         }
         lines.append("")
         lines.append("— Access log (tail) —")
@@ -1027,6 +1079,44 @@ final class CarrierSwitchModel: ObservableObject {
         acceptsSlot = true
         acceptsDataLine = true
         acceptsRestart = true
+    }
+
+    private func makeDemoInstalledBundles() -> CSInstalledBundleReport {
+        func bundle(_ folder: String, _ name: String, _ version: String?, _ aliases: [String] = []) -> CSInstalledBundle {
+            let item = CSInstalledBundle()
+            item.name = name
+            item.path = "\(folder)/\(name)"
+            item.version = version
+            item.problem = version == nil ? "没有版本信息" : nil
+            item.aliases = aliases
+            item.usedBySlots = []
+            return item
+        }
+        let user = CSBundleLocation()
+        user.path = CSUserCarrierBundlesPath
+        user.exists = true
+        user.bundles = [bundle(CSUserCarrierBundlesPath, "CMCC_cn.bundle", "74.5.2")]
+        let system = CSBundleLocation()
+        system.path = CSSystemCarrierBundlesPath
+        system.exists = true
+        system.bundles = [
+            bundle(CSSystemCarrierBundlesPath, "CMCC_cn.bundle", "74.0", ["46000", "46002"]),
+            bundle(CSSystemCarrierBundlesPath, "CMCC_hk.bundle", "74.0", ["45412"]),
+            bundle(CSSystemCarrierBundlesPath, "CTM_mo.bundle", "74.0", ["45501"]),
+            bundle(CSSystemCarrierBundlesPath, "NonPublicNetwork.bundle", nil)
+        ]
+        let report = CSInstalledBundleReport()
+        report.userLocation = user
+        report.systemLocation = system
+        report.slotBundles = [1, 2].compactMap { (slot: Int) -> CSInstalledBundle? in
+            guard let target = statusBySlot[slot]?.linkTarget,
+                  let used = system.bundles.first(where: { $0.path == target }) else { return nil }
+            used.usedBySlots += [NSNumber(value: slot)]
+            let live = bundle(CSSystemCarrierBundlesPath, used.name, used.version)
+            live.usedBySlots = [NSNumber(value: slot)]
+            return live
+        }
+        return report
     }
 
     private func mutateDemoMode(_ mode: UInt32) {

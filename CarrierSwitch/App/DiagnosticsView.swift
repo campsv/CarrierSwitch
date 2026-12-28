@@ -13,6 +13,7 @@ struct DiagnosticsView: View {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 16) {
                         overviewCard
+                        installedBundlesLink
                         actionsCard
                         logCard
                         Text("诊断内容只在本机生成，不会自动上传。")
@@ -86,6 +87,31 @@ struct DiagnosticsView: View {
                 infoRow("系统", value: "iOS \(UIDevice.current.systemVersion) · \(UIDevice.current.model)")
             }
         }
+    }
+
+    private var installedBundlesLink: some View {
+        NavigationLink {
+            InstalledBundlesView()
+        } label: {
+            Card(padding: 15) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("手机里的运营商配置")
+                            .font(.headline)
+                            .foregroundColor(.primary)
+                        Text("查看已有的配置和版本号，只读取，不修改")
+                            .font(.caption)
+                            .foregroundColor(Color.csMuted)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(Color.csMuted.opacity(0.7))
+                }
+            }
+        }
+        .buttonStyle(CSPlainButtonStyle())
+        .accessibilityIdentifier("installed-bundles-link")
     }
 
     private var actionsCard: some View {

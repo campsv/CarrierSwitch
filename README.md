@@ -43,7 +43,8 @@ App 内嵌的是 WQ Files 的两套访问层，不是只留了名字。标准版
 
 - `worse_query` 是否在这个进程里可用；
 - App Group 的实际值；
-- hotd0g 状态、FileProvider 中转标记、以及 `wq_grant` 日志。
+- hotd0g 状态、FileProvider 中转标记、以及 `wq_grant` 日志；
+- 手机里已有的运营商配置、版本号，以及卡1 / 卡2 正在使用哪一份（只读取，不修改）。
 
 标准版第一次打开时会自动尝试两条链路。若最终仍显示「尚未取得文件访问权限」，按提示选择「我的 iPhone」里的一个文件作 hotd0g 的 FileProvider 中转；App 不会读取或上传它。hotd0g-only 版和 iOS 27.3+ 的 hotd0g 回退也可能需要这个文件夹。
 
@@ -158,7 +159,7 @@ App 内嵌的是 WQ Files 的两套访问层，不是只留了名字。标准版
 
 在本机（macOS 27.2.1，Xcode 27.2，iPhone 17 的 iOS 27.2 模拟器）验证了；详细记录见 [VERIFICATION.md](VERIFICATION.md)：
 
-- 主机端文件引擎测试：**170 项检查**（`Scripts/test_host.sh`），主分支每次更新都由 GitHub Actions 在 macOS 上运行。覆盖卡2 独立切换/备份隔离、候选路径解析、卡槽链接名校验、无法读取目标目录时的回退，目录锁/解锁，以及自动清理和手动删除备份。
+- 主机端文件引擎测试：**194 项检查**（`Scripts/test_host.sh`），主分支每次更新都由 GitHub Actions 在 macOS 上运行。覆盖卡2 独立切换/备份隔离、候选路径解析、卡槽链接名校验、无法读取目标目录时的回退，目录锁/解锁，自动清理和手动删除备份，以及只读列出已有配置。
 - **1.4.0 的 6 条 XCUITest 全部通过**：卡1切换、卡2 → CMHK 切换、自动识别当前数据卡并用「用数据卡」切回、总开关锁定拦截与解锁后自动锁回、无权限→诊断、历史备份→恢复。1.5.0 新增 1 条删除备份的 XCUITest，目前没有运行记录。
 - Release arm64 构建成功；三个包分别经过 `codesign --verify --deep --strict`；App Group、空 entitlement、TrollStore entitlement 均已回读检查。
 

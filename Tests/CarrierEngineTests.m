@@ -569,6 +569,125 @@ static void CSTestDeleteBackups(void)
     CSRemoveWorkspace(w);
 }
 
+static void CSMakeBundle(NSString *path, NSString *file, NSDictionary *plist)
+{
+    CSMakeDirectory(path);
+    if (!file) return;
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListBinaryFormat_v1_0
+                                                             options:0 error:NULL];
+    [data writeToFile:[path stringByAppendingPathComponent:file] atomically:NO];
+}
+
+static CSInstalledBundle *CSFindBundle(NSArray<CSInstalledBundle *> *bundles, NSString *name)
+{
+    for (CSInstalledBundle *bundle in bundles) if ([bundle.name isEqualToString:name]) return bundle;
+    return nil;
+}
+
+/// Every path below root with its type, mode, size, times and link target.
+static NSString *CSTreeSnapshot(NSString *root)
+{
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    for (NSString *name in [NSFileManager.defaultManager enumeratorAtPath:root]) {
+        NSString *path = [root stringByAppendingPathComponent:name];
+        struct stat st;
+        if (lstat(path.fileSystemRepresentation, &st) != 0) continue;
+        char target[PATH_MAX] = {0};
+        if (S_ISLNK(st.st_mode)) (void)!readlink(path.fileSystemRepresentation, target, sizeof(target) - 1);
+        [lines addObject:[NSString stringWithFormat:@"%@ %o %lld %ld %ld %llu %s", name, (unsigned)st.st_mode,
+                          (long long)st.st_size, (long)st.st_mtime, (long)st.st_ctime,
+                          (unsigned long long)st.st_ino, target]];
+    }
+    return [[lines sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@"\n"];
+}
+
+static void CSTestReadInstalledBundles(void)
+{
+    CSTestWorkspace w = CSCreateWorkspace(@"installed");
+    NSString *user = [w.root stringByAppendingPathComponent:@"user"];
+    NSString *links = [user stringByAppendingPathComponent:@"BundleLinks"];
+    NSString *system = [w.root stringByAppendingPathComponent:@"system"];
+    CSMakeDirectory(links);
+    CSMakeDirectory(system);
+    NSString *(^inSystem)(NSString *) = ^(NSString *name) { return [system stringByAppendingPathComponent:name]; };
+    NSString *(^inUser)(NSString *) = ^(NSString *name) { return [user stringByAppendingPathComponent:name]; };
+
+    CSMakeBundle(inSystem(@"CMCC_cn.bundle"), @"Info.plist",
+                 @{@"CFBundleShortVersionString": @"74.5", @"CFBundleVersion": @"74.5.2"});
+    CSMakeBundle(inSystem(@"CTM_mo.bundle"), @"version.plist", @{@"CFBundleVersion": @"74.5.1"});
+    CSMakeBundle(inSystem(@"Empty.bundle"), nil, nil);
+    CSMakeBundle(inSystem(@"NoVersion.bundle"), @"Info.plist", @{@"CFBundleVersion": @[@"x"]});
+    CSMakeBundle(inSystem(@"Broken.bundle"), nil, nil);
+    [@"not a plist {" writeToFile:[inSystem(@"Broken.bundle") stringByAppendingPathComponent:@"Info.plist"]
+                       atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    CSMakeBundle(inSystem(@"45412"), @"Info.plist", @{@"CFBundleVersion": @"74.0"});
+    CSMakeSymlink(@"CMCC_cn.bundle", inSystem(@"46000"));
+    CSMakeSymlink(@"46000", inSystem(@"46002"));
+    CSMakeSymlink(@"loop-b", inSystem(@"loop-a"));
+    CSMakeSymlink(@"loop-a", inSystem(@"loop-b"));
+    [@"x" writeToFile:inSystem(@"notes.txt") atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    // Same name as a system bundle, two folders down, with another version.
+    CSMakeBundle(inUser(@"iPhone/CMCC_cn.bundle"), @"Info.plist", @{@"CFBundleVersion": @"75.0"});
+    CSMakeSymlink(inSystem(@"CTM_mo.bundle"), inUser(@"45501"));
+    CSMakeSymlink(@"gone.bundle", inUser(@"dangling"));
+    // 46002 leads to 46000, which leads to the bundle.
+    CSMakeSymlink(inSystem(@"46002"), [links stringByAppendingPathComponent:CSCarrier1LinkName]);
+    CSMakeSymlink(@"../iPhone/CMCC_cn.bundle", [links stringByAppendingPathComponent:CSCarrier2LinkName]);
+    CSMakeSymlink(inSystem(@"45412"), [links stringByAppendingPathComponent:@"Carrier1Bundle.bundle.bak"]);
+
+    NSString *before = CSTreeSnapshot(w.root);
+    CSInstalledBundleReport *report = CSReadInstalledBundles(links, user, system);
+    CHECK([before isEqualToString:CSTreeSnapshot(w.root)], "installed: reading changes nothing");
+
+    NSArray<CSInstalledBundle *> *found = report.systemLocation.bundles;
+    CSInstalledBundle *cmcc = CSFindBundle(found, @"CMCC_cn.bundle");
+    CHECK(report.systemLocation.exists && !report.systemLocation.problem, "installed: system location is readable");
+    CHECK([cmcc.version isEqualToString:@"74.5 (74.5.2)"], "installed: both version fields shown when they differ");
+    CHECK([cmcc.aliases isEqualToArray:(@[@"46000", @"46002"])], "installed: codes are listed with their bundle");
+    CHECK([cmcc.usedBySlots isEqualToArray:@[@1]], "installed: system bundle used by slot 1");
+    CHECK([CSFindBundle(found, @"CTM_mo.bundle").version isEqualToString:@"74.5.1"], "installed: version.plist fallback");
+    CHECK([CSFindBundle(found, @"45412").version isEqualToString:@"74.0"], "installed: numeric folder is a bundle");
+    for (NSString *name in @[@"Empty.bundle", @"NoVersion.bundle"]) {
+        CSInstalledBundle *bundle = CSFindBundle(found, name);
+        CHECK(bundle && !bundle.version && [bundle.problem isEqualToString:@"没有版本信息"], "installed: missing version is said");
+    }
+    CHECK([CSFindBundle(found, @"Broken.bundle").problem containsString:@"无法解析"], "installed: broken plist is said");
+    CHECK(CSFindBundle(found, @"loop-a") && !CSFindBundle(found, @"loop-a").version, "installed: link loop ends");
+    CHECK(!CSFindBundle(found, @"notes.txt") && !CSFindBundle(found, @"46000"), "installed: files and codes aren't bundles");
+
+    NSArray<CSInstalledBundle *> *imported = report.userLocation.bundles;
+    CHECK(imported.count == 3, "installed: BundleLinks itself is left out");
+    CSInstalledBundle *newer = CSFindBundle(imported, @"CMCC_cn.bundle");
+    CHECK([newer.version isEqualToString:@"75.0"] && [newer.usedBySlots isEqualToArray:@[@2]],
+          "installed: nested user bundle, used by slot 2");
+    CSInstalledBundle *outside = CSFindBundle(imported, @"45501");
+    CHECK([outside.linkTarget isEqualToString:inSystem(@"CTM_mo.bundle")] && [outside.version isEqualToString:@"74.5.1"],
+          "installed: link to the other location keeps its target");
+    CHECK([CSFindBundle(imported, @"dangling").problem isEqualToString:@"指向的配置不存在"], "installed: dangling link");
+
+    CHECK(report.slotBundles.count == 2, "installed: both slots reported");
+    CHECK([[report.slotBundles objectAtIndex:0].path isEqualToString:inSystem(@"CMCC_cn.bundle")] &&
+          [[report.slotBundles objectAtIndex:0].version isEqualToString:@"74.5 (74.5.2)"], "installed: slot 1 bundle");
+    CHECK([[report.slotBundles objectAtIndex:1].version isEqualToString:@"75.0"], "installed: slot 2 bundle");
+
+    // A location that is missing, and one that can't be listed.
+    chmod(system.fileSystemRepresentation, 0111);
+    report = CSReadInstalledBundles(links, [w.root stringByAppendingPathComponent:@"none"], system);
+    CHECK(!report.userLocation.exists && !report.userLocation.problem, "installed: missing location");
+    CHECK(report.systemLocation.exists && report.systemLocation.problem.length && !report.systemLocation.bundles.count,
+          "installed: refused location says why");
+    CHECK([[report.slotBundles objectAtIndex:0].version isEqualToString:@"74.5 (74.5.2)"],
+          "installed: slot version doesn't depend on the listing");
+    chmod(system.fileSystemRepresentation, 0755);
+
+    chmod([inSystem(@"CMCC_cn.bundle") stringByAppendingPathComponent:@"Info.plist"].fileSystemRepresentation, 0);
+    report = CSReadInstalledBundles(links, user, system);
+    CHECK([[report.slotBundles objectAtIndex:0].problem isEqualToString:@"没有读取权限"], "installed: refused version is said");
+    CHECK([CSFindBundle(report.systemLocation.bundles, @"CTM_mo.bundle").version isEqualToString:@"74.5.1"],
+          "installed: one refusal doesn't stop the rest");
+    CSRemoveWorkspace(w);
+}
+
 int main(void)
 {
     @autoreleasepool {
@@ -586,6 +705,7 @@ int main(void)
         CSTestManualLockToggle();
         CSTestOnlyNewestAutomaticBackupIsKept();
         CSTestDeleteBackups();
+        CSTestReadInstalledBundles();
     }
     if (failures) {
         fprintf(stderr, "\n%d of %d checks failed\n", failures, checks);

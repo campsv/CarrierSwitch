@@ -122,6 +122,30 @@ final class CarrierSwitchUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["尚未取得文件访问权限"].waitForExistence(timeout: 3))
     }
 
+    func testInstalledBundlesList() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo-ready"]
+        app.launch()
+
+        let diagnosticsButton = app.buttons["diagnostics-button"]
+        XCTAssertTrue(diagnosticsButton.waitForExistence(timeout: 8))
+        XCTAssertTrue(scrollUntilHittable(diagnosticsButton, in: app))
+        diagnosticsButton.tap()
+
+        let link = app.buttons["installed-bundles-link"]
+        XCTAssertTrue(link.waitForExistence(timeout: 4))
+        XCTAssertTrue(scrollUntilHittable(link, in: app))
+        link.tap()
+
+        XCTAssertTrue(app.navigationBars["运营商配置"].waitForExistence(timeout: 4))
+        let slotOne = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '卡1 · CMHK'")).firstMatch
+        XCTAssertTrue(slotOne.waitForExistence(timeout: 3))
+        XCTAssertTrue(slotOne.label.contains("74.0"))
+        let imported = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '74.5.2'")).firstMatch
+        XCTAssertTrue(imported.exists)
+        XCTAssertTrue(app.buttons["复制"].isEnabled)
+    }
+
     func testAllBackupsAndRestoreFlow() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo-ready", "--demo-with-backup"]

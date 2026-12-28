@@ -11,6 +11,8 @@
 #include <unistd.h>
 
 NSString * const CSCarrierBundleLinksPath = @"/private/var/mobile/Library/Carrier Bundles/BundleLinks";
+NSString * const CSUserCarrierBundlesPath = @"/private/var/mobile/Library/Carrier Bundles";
+NSString * const CSSystemCarrierBundlesPath = @"/System/Library/Carrier Bundles/iPhone";
 NSString * const CSCarrier1LinkName = @"Carrier1Bundle.bundle";
 NSString * const CSCarrier2LinkName = @"Carrier2Bundle.bundle";
 NSString * const CSCMCCBundlePath = @"/System/Library/Carrier Bundles/iPhone/46000";
@@ -28,6 +30,15 @@ NSString * const CSNonPublicBundlePath = @"/System/Library/Carrier Bundles/iPhon
 @end
 
 @implementation CSOperationResult
+@end
+
+@implementation CSInstalledBundle
+@end
+
+@implementation CSBundleLocation
+@end
+
+@implementation CSInstalledBundleReport
 @end
 
 static BOOL CSValidLinkName(NSString *linkName)
@@ -872,6 +883,219 @@ CSOperationResult *CSDeleteBackups(NSString *directoryPath,
     result.lockedAfter = (after.directoryMode & 0222) == 0;
     result.warnings = warnings.copy;
     return result;
+}
+
+#pragma mark - Installed bundles (read only)
+
+/// Where a link leads, as an absolute path without "." and "..".
+static NSString *CSResolvedLinkPath(NSString *directory, NSString *target)
+{
+    NSString *path = target.isAbsolutePath ? target : [directory stringByAppendingPathComponent:target];
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (NSString *part in [path componentsSeparatedByString:@"/"]) {
+        if (!part.length || [part isEqualToString:@"."]) continue;
+        if ([part isEqualToString:@".."]) { if (parts.count) [parts removeLastObject]; }
+        else [parts addObject:part];
+    }
+    return WQCanonicalVarPath([@"/" stringByAppendingString:[parts componentsJoinedByString:@"/"]]);
+}
+
+/// Follows links at the end of a path. The access layer refuses to read
+/// through them.
+static NSString *CSFollowLinks(NSString *path)
+{
+    for (int hop = 0; hop < 8; hop++) {
+        struct stat st;
+        if (!CSLstat(path, &st) || !S_ISLNK(st.st_mode)) break;
+        NSString *target = CSReadLink(path);
+        if (!target.length) break;
+        path = CSResolvedLinkPath(path.stringByDeletingLastPathComponent, target);
+    }
+    return path;
+}
+
+static NSString *_Nullable CSVersionText(id value)
+{
+    if ([value isKindOfClass:NSNumber.class]) value = [value stringValue];
+    return [value isKindOfClass:NSString.class] && [value length] ? value : nil;
+}
+
+/// Reads a bundle's version. *refusals counts refused bundles in a row: each
+/// refusal costs token requests, so after a few the rest aren't tried.
+static NSString *_Nullable CSReadBundleVersion(NSString *bundlePath, NSUInteger *refusals, NSString **problem)
+{
+    NSString *reason = nil;
+    BOOL refused = *refusals >= 3;
+    for (NSString *name in refused ? @[] : @[@"Info.plist", @"version.plist"]) {
+        NSString *path = [bundlePath stringByAppendingPathComponent:name];
+        struct stat st;
+        if (!CSLstat(path, &st)) {
+            if (CSIsDenied(errno)) refused = YES;
+            continue;
+        }
+        if (!S_ISREG(st.st_mode)) continue;
+        NSString *error = nil;
+        NSData *data = wq_read(path, 1 << 20, &error);
+        if (!data) {
+            refused = YES;
+            continue;
+        }
+        NSDictionary *plist = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
+        if (![plist isKindOfClass:NSDictionary.class]) {
+            reason = [NSString stringWithFormat:@"%@ 无法解析", name];
+            continue;
+        }
+        NSString *shortVersion = CSVersionText([plist objectForKey:@"CFBundleShortVersionString"]);
+        NSString *build = CSVersionText([plist objectForKey:@"CFBundleVersion"]);
+        if (!shortVersion.length && !build.length) continue;
+        *refusals = 0;
+        if (shortVersion && build && ![shortVersion isEqualToString:build]) {
+            return [NSString stringWithFormat:@"%@ (%@)", shortVersion, build];
+        }
+        return shortVersion ?: build;
+    }
+    *refusals = refused ? *refusals + 1 : 0;
+    if (problem) *problem = refused ? @"没有读取权限" : reason ?: @"没有版本信息";
+    return nil;
+}
+
+static CSInstalledBundle *CSMakeInstalledBundle(NSString *path)
+{
+    CSInstalledBundle *bundle = [CSInstalledBundle new];
+    bundle.path = path;
+    bundle.name = path.lastPathComponent;
+    bundle.aliases = @[];
+    bundle.usedBySlots = @[];
+    return bundle;
+}
+
+/// Collects bundles and links below a folder. Links are never entered.
+static void CSCollectBundles(NSString *directory,
+                             NSString *skippedPath,
+                             int depth,
+                             CSBundleLocation *location,
+                             NSMutableArray<CSInstalledBundle *> *bundles,
+                             NSMutableArray<CSInstalledBundle *> *links)
+{
+    NSString *error = nil;
+    NSArray<NSString *> *names = wq_list(directory, &error);
+    if (!names) {
+        location.problem = [NSString stringWithFormat:@"无法列出 %@：%@", directory.lastPathComponent, error ?: @"未知错误"];
+        return;
+    }
+    for (NSString *name in names) {
+        NSString *path = [directory stringByAppendingPathComponent:name];
+        if ([path isEqualToString:skippedPath]) continue;
+        struct stat st;
+        if (!CSLstat(path, &st)) {
+            if (errno != ENOENT) location.problem = [NSString stringWithFormat:@"无法检查 %@：%@", name, CSErrorText(errno)];
+            continue;
+        }
+        if (S_ISLNK(st.st_mode)) {
+            CSInstalledBundle *link = CSMakeInstalledBundle(path);
+            NSString *target = CSReadLink(path);
+            link.linkTarget = target.length ? CSResolvedLinkPath(directory, target) : @"";
+            [links addObject:link];
+        } else if (S_ISDIR(st.st_mode)) {
+            struct stat plist;
+            if ([name hasSuffix:@".bundle"] ||
+                CSLstat([path stringByAppendingPathComponent:@"Info.plist"], &plist)) {
+                [bundles addObject:CSMakeInstalledBundle(path)];
+            } else if (depth > 0) {
+                CSCollectBundles(path, skippedPath, depth - 1, location, bundles, links);
+            }
+        }
+    }
+}
+
+static CSBundleLocation *CSReadBundleLocation(NSString *path, NSString *skippedPath)
+{
+    CSBundleLocation *location = [CSBundleLocation new];
+    location.path = path;
+    location.bundles = @[];
+    struct stat st;
+    if (!CSLstat(path, &st)) {
+        location.exists = errno != ENOENT;
+        if (location.exists) location.problem = [NSString stringWithFormat:@"无法读取：%@", CSErrorText(errno)];
+        return location;
+    }
+    location.exists = YES;
+
+    NSMutableArray<CSInstalledBundle *> *bundles = [NSMutableArray array];
+    NSMutableArray<CSInstalledBundle *> *links = [NSMutableArray array];
+    CSCollectBundles(path, skippedPath, 2, location, bundles, links);
+
+    NSUInteger refusals = 0;
+    NSMutableDictionary<NSString *, CSInstalledBundle *> *byPath = [NSMutableDictionary dictionary];
+    for (CSInstalledBundle *bundle in bundles) {
+        NSString *problem = nil;
+        bundle.version = CSReadBundleVersion(bundle.path, &refusals, &problem);
+        bundle.problem = problem;
+        [byPath setObject:bundle forKey:bundle.path];
+    }
+    for (CSInstalledBundle *link in links) {
+        NSString *end = link.linkTarget.length ? CSFollowLinks(link.linkTarget) : @"";
+        CSInstalledBundle *bundle = [byPath objectForKey:end];
+        if (bundle) {
+            bundle.aliases = [[bundle.aliases arrayByAddingObject:link.name]
+                              sortedArrayUsingSelector:@selector(compare:)];
+            continue;
+        }
+        struct stat target;
+        if (!end.length || (!CSLstat(end, &target) && errno == ENOENT)) {
+            link.problem = @"指向的配置不存在";
+        } else {
+            NSString *problem = nil;
+            link.version = CSReadBundleVersion(end, &refusals, &problem);
+            link.problem = problem;
+        }
+        [bundles addObject:link];
+    }
+    [bundles sortUsingComparator:^NSComparisonResult(CSInstalledBundle *a, CSInstalledBundle *b) {
+        NSComparisonResult order = [a.name compare:b.name options:NSCaseInsensitiveSearch | NSNumericSearch];
+        return order != NSOrderedSame ? order : [a.path compare:b.path];
+    }];
+    location.bundles = bundles;
+    return location;
+}
+
+CSInstalledBundleReport *CSReadInstalledBundles(NSString *linksDirectory, NSString *userPath, NSString *systemPath)
+{
+    NSString *directory = WQCanonicalVarPath(linksDirectory ?: @"");
+    CSInstalledBundleReport *report = [CSInstalledBundleReport new];
+    // BundleLinks holds the slot links and their backups, not bundles.
+    report.userLocation = CSReadBundleLocation(WQCanonicalVarPath(userPath ?: @""), directory);
+    report.systemLocation = CSReadBundleLocation(WQCanonicalVarPath(systemPath ?: @""), directory);
+    NSArray<CSInstalledBundle *> *listed = [report.userLocation.bundles
+                                            arrayByAddingObjectsFromArray:report.systemLocation.bundles];
+
+    NSMutableArray<CSInstalledBundle *> *slots = [NSMutableArray array];
+    NSArray<NSString *> *linkNames = @[CSCarrier1LinkName, CSCarrier2LinkName];
+    for (NSUInteger i = 0; i < linkNames.count; i++) {
+        NSString *linkPath = [directory stringByAppendingPathComponent:[linkNames objectAtIndex:i]];
+        NSString *target = CSReadLink(linkPath);
+        if (!target.length) continue;
+        NSNumber *slot = [NSNumber numberWithUnsignedInteger:i + 1];
+        CSInstalledBundle *live = CSMakeInstalledBundle(CSFollowLinks(CSResolvedLinkPath(directory, target)));
+        live.usedBySlots = @[slot];
+        struct stat st;
+        if (!CSLstat(live.path, &st) && errno == ENOENT) {
+            live.problem = @"指向的配置不存在";
+        } else {
+            NSUInteger refusals = 0;
+            NSString *problem = nil;
+            live.version = CSReadBundleVersion(live.path, &refusals, &problem);
+            live.problem = problem;
+        }
+        for (CSInstalledBundle *bundle in listed) {
+            if (!bundle.linkTarget && [bundle.path isEqualToString:live.path]) {
+                bundle.usedBySlots = [bundle.usedBySlots arrayByAddingObject:slot];
+            }
+        }
+        [slots addObject:live];
+    }
+    report.slotBundles = slots;
+    return report;
 }
 
 NSString *CSDisplayNameForTarget(NSString *target)
