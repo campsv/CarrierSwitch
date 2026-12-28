@@ -142,11 +142,12 @@ final class CarrierSwitchUITests: XCTestCase {
         link.tap()
 
         XCTAssertTrue(app.navigationBars["运营商配置"].waitForExistence(timeout: 4))
-        let slotOne = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '卡1 · CMHK'")).firstMatch
-        XCTAssertTrue(slotOne.waitForExistence(timeout: 3))
-        XCTAssertTrue(slotOne.label.contains("74.0"))
+        let slotOne = app.descendants(matching: .any).matching(identifier: "installed-slot-1").firstMatch
+        XCTAssertTrue(slotOne.waitForExistence(timeout: 4))
+        XCTAssertTrue(slotOne.label.contains("CMHK"), "slot 1 names the carrier: \(slotOne.label)")
+        XCTAssertTrue(slotOne.label.contains("74.0"), "slot 1 shows the version: \(slotOne.label)")
         let imported = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '74.5.2'")).firstMatch
-        XCTAssertTrue(imported.exists)
+        XCTAssertTrue(imported.waitForExistence(timeout: 2), "an imported bundle shows its version")
         XCTAssertTrue(app.buttons["复制"].isEnabled)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "installed-bundles"

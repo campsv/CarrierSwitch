@@ -99,6 +99,7 @@ struct InstalledBundlesView: View {
     private func slotRow(_ bundle: CSInstalledBundle) -> some View {
         let slot = bundle.usedBySlots.first?.intValue ?? 0
         return row(title: "卡\(slot) · \(knownName(bundle.name) ?? bundle.name)", bundle: bundle, details: [bundle.path])
+            .accessibilityIdentifier("installed-slot-\(slot)")
     }
 
     private func bundleRow(_ bundle: CSInstalledBundle) -> some View {
