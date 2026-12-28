@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   # One job, so a push needs one macOS runner instead of queueing for three.
   test-and-build:
@@ -53,6 +57,14 @@ jobs:
       - name: Export screenshots
         if: ${{ !cancelled() }}
         run: xcrun xcresulttool export attachments --path .build/ui.xcresult --output-path .build/screenshots
+      - name: Print screenshots (temporary)
+        if: ${{ !cancelled() }}
+        run: |
+          cat .build/screenshots/manifest.json | tr -d '\n' ; echo
+          for f in .build/screenshots/*.png; do
+            sips -Z 1100 -s format jpeg -s formatOptions 45 "$f" --out /tmp/s.jpg >/dev/null
+            echo "SHOT $(basename "$f") $(base64 -i /tmp/s.jpg | tr -d '\n')"
+          done
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
