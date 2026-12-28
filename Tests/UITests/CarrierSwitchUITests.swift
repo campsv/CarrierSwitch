@@ -135,6 +135,10 @@ final class CarrierSwitchUITests: XCTestCase {
         let link = app.buttons["installed-bundles-link"]
         XCTAssertTrue(link.waitForExistence(timeout: 4))
         XCTAssertTrue(scrollUntilHittable(link, in: app))
+        let entry = XCTAttachment(screenshot: app.screenshot())
+        entry.name = "diagnostics"
+        entry.lifetime = .keepAlways
+        add(entry)
         link.tap()
 
         XCTAssertTrue(app.navigationBars["运营商配置"].waitForExistence(timeout: 4))
@@ -144,6 +148,10 @@ final class CarrierSwitchUITests: XCTestCase {
         let imported = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '74.5.2'")).firstMatch
         XCTAssertTrue(imported.exists)
         XCTAssertTrue(app.buttons["复制"].isEnabled)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "installed-bundles"
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 
     func testAllBackupsAndRestoreFlow() {
